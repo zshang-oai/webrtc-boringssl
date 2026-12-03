@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/pion/dtls/v3"
+	dtlsElliptic "github.com/pion/dtls/v3/pkg/crypto/elliptic"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -52,41 +53,43 @@ func TestBoringSSLFactory_InteropWithPionDTLS12(t *testing.T) {
 }
 
 func TestBoringSSLFactory_InteropDTLS13(t *testing.T) {
-	clientPacketConn := newLocalUDPConn(t)
-	serverPacketConn := newLocalUDPConn(t)
+	x25519Only := []dtlsElliptic.Curve{dtlsElliptic.X25519}
+	for _, tc := range []struct {
+		name         string
+		clientCurves []dtlsElliptic.Curve
+		serverCurves []dtlsElliptic.Curve
+		wantGroup    tls.CurveID
+	}{
+		{name: "Default", wantGroup: tls.X25519MLKEM768},
+		{name: "ClassicalClient", clientCurves: x25519Only, wantGroup: tls.X25519},
+		{name: "ClassicalServer", serverCurves: x25519Only, wantGroup: tls.X25519},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clientWire, serverWire := newLocalUDPConn(t), newLocalUDPConn(t)
+			clientConfig, serverConfig := newInteropDTLSConfig(t), newInteropDTLSConfig(t)
+			clientConfig.EllipticCurves = tc.clientCurves
+			serverConfig.EllipticCurves = tc.serverCurves
+			serverConfig.InsecureSkipVerifyHello = true
 
-	serverConfig := newInteropDTLSConfig(t)
-	serverConfig.InsecureSkipVerifyHello = true
+			factory := NewBoringSSLFactory()
+			server, err := factory.Server(packetConnOnly{serverWire}, clientWire.LocalAddr(), serverConfig)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = server.Close() })
+			client, err := factory.Client(packetConnOnly{clientWire}, serverWire.LocalAddr(), clientConfig)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = client.Close() })
 
-	serverReady := make(chan *boringSSLConn, 1)
-	serverDone := make(chan error, 1)
-	go func() {
-		server, err := NewBoringSSLFactory().Server(packetConnOnly{serverPacketConn}, clientPacketConn.LocalAddr(), serverConfig)
-		if err != nil {
-			serverDone <- err
-			return
-		}
-		serverReady <- server.(*boringSSLConn)
+			serverDone := make(chan error, 1)
+			go func() { serverDone <- runInteropServer(server) }()
+			require.Equal(t, "pong", runInteropClient(t, client))
+			require.NoError(t, awaitReadRecordTest(t, serverDone))
 
-		serverDone <- runInteropServer(server)
-	}()
-
-	client, err := NewBoringSSLFactory().Client(packetConnOnly{clientPacketConn}, serverPacketConn.LocalAddr(), newInteropDTLSConfig(t))
-	require.NoError(t, err)
-	defer func() {
-		_ = client.Close()
-	}()
-
-	assert.Equal(t, "pong", runInteropClient(t, client))
-	require.NoError(t, <-serverDone)
-
-	clientConn := client.(*boringSSLConn)
-	serverConn := <-serverReady
-	defer func() {
-		_ = serverConn.Close()
-	}()
-	assert.Equal(t, 0xfefc, clientConn.negotiatedVersion())
-	assert.Equal(t, 0xfefc, serverConn.negotiatedVersion())
+			for _, conn := range []*boringSSLConn{client.(*boringSSLConn), server.(*boringSSLConn)} {
+				assert.Equal(t, 0xfefc, conn.negotiatedVersion())
+				assert.Equal(t, tc.wantGroup, conn.negotiatedGroup())
+			}
+		})
+	}
 }
 
 func TestBoringSSLFactory_ReadDoesNotBlockConcurrentWrite(t *testing.T) {
