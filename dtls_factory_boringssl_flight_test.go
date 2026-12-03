@@ -206,7 +206,7 @@ func TestBoringSSLFactory_InjectedInputWaitsForFlightPublication(t *testing.T) {
 	clientDone := make(chan error, 1)
 	go func() { clientDone <- client.HandshakeContext(ctx) }()
 	flight := awaitReadRecordTest(t, clientFlight)
-	require.Len(t, flight, 1, "use one actual ClientHello as the embedded input")
+	require.Greater(t, len(flight), 1, "the hybrid ClientHello should span multiple datagrams")
 
 	publicationStarted := make(chan int, 1)
 	releasePublication := make(chan struct{})
@@ -222,7 +222,16 @@ func TestBoringSSLFactory_InjectedInputWaitsForFlightPublication(t *testing.T) {
 	serverDone := make(chan error, 1)
 	go func() { serverDone <- server.HandshakeContext(ctx) }()
 	injectedDone := make(chan error, 1)
-	go func() { injectedDone <- native.InjectInboundPacket(flight[0], clientWire.LocalAddr()) }()
+	go func() {
+		for _, packet := range flight {
+			if err := native.InjectInboundPacket(packet, clientWire.LocalAddr()); err != nil {
+				injectedDone <- err
+
+				return
+			}
+		}
+		injectedDone <- nil
+	}()
 	require.Greater(t, awaitReadRecordTest(t, publicationStarted), 1,
 		"publish the fragmented response as one complete flight")
 	select {

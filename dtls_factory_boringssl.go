@@ -143,6 +143,7 @@ import "C"
 
 import (
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -373,7 +374,7 @@ func newBoringSSLConn(conn net.Conn, cfg *dtls.Config, isClient bool) (*boringSS
 			return failCtx(fmt.Errorf("boringssl: unsupported cfg.EllipticCurve %s", curve.String()))
 		}
 	}
-	curveList := "X25519:P-256:P-384"
+	curveList := "X25519MLKEM768:X25519:P-256:P-384"
 	if len(curveNames) > 0 {
 		curveList = strings.Join(curveNames, ":")
 	}
@@ -988,6 +989,10 @@ func (c *boringSSLConn) SelectedSRTPProtectionProfile() (dtls.SRTPProtectionProf
 
 func (c *boringSSLConn) negotiatedVersion() int {
 	return int(C.SSL_version(c.ssl))
+}
+
+func (c *boringSSLConn) negotiatedGroup() tls.CurveID {
+	return tls.CurveID(C.SSL_get_group_id(c.ssl))
 }
 
 func (c *boringSSLConn) isDTLS13() bool {

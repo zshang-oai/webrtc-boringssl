@@ -17,6 +17,7 @@ import (
 	"github.com/pion/dtls/v3"
 	"github.com/pion/ice/v4"
 	"github.com/pion/logging"
+	"github.com/pion/stun/v4"
 	"github.com/pion/transport/v5/vnet"
 	"github.com/pion/webrtc/v4/internal/mux"
 	"github.com/stretchr/testify/assert"
@@ -215,6 +216,23 @@ func newRestartPayloadPair(
 	})
 	require.NoError(t, err)
 	router.AddChunkFilter(func(vnet.Chunk) bool { return !pair.drop.Load() })
+	if sped {
+		// Zero-delay ICE can finish before the hybrid ClientHello is ready.
+		// Keep checks running, but drop empty successes until the DTLS server
+		// receives a fragment via SPED.
+		router.AddChunkFilter(func(c vnet.Chunk) bool {
+			if offerFactory.injected.Load() > 0 {
+				return true
+			}
+			msg := &stun.Message{Raw: c.UserData()}
+			if msg.Decode() != nil || msg.Type != stun.BindingSuccess {
+				return true
+			}
+			var data ice.DtlsInStunAttribute
+
+			return data.GetFrom(msg) == nil && len(data) > 0
+		})
+	}
 	newPC := func(ip string, factory *restartRecordingFactory, role DTLSRole) *PeerConnection {
 		factory.t = t
 		vnet, netErr := vnet.NewNet(&vnet.NetConfig{StaticIPs: []string{ip}})
@@ -434,7 +452,7 @@ func TestDTLSICERestartSPEDSNAPFirstWriteDeliversPayload(t *testing.T) {
 	require.NoError(t, pair.answerDC.SendText("first-snap-payload"))
 	restartWait(t, gate.entered, "first SNAP application write")
 	require.Equal(t, DTLSTransportStateConnected, pair.answer.dtlsTransport.State())
-	require.Positive(t, offerFactory.injected.Load()+answerFactory.injected.Load(), "observe actual SPED input")
+	require.Positive(t, offerFactory.injected.Load(), "the DTLS server must receive a ClientHello fragment via SPED")
 	restartRequireNoPriorRouteLoss(t, offerFactory, answerFactory)
 	offer, err := pair.answer.CreateOffer(&OfferOptions{ICERestart: true})
 	require.NoError(t, err)
