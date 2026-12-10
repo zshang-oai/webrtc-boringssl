@@ -209,6 +209,9 @@ type boringSSLConn struct {
 	deadlineMu             sync.Mutex
 	verify                 func(rawCerts [][]byte, verifiedChains [][]*x509.Certificate) error
 	profile                dtls.SRTPProtectionProfile
+	dtlsVersion            string
+	dtlsCipherSuite        string
+	dtlsGroup              string
 	mtu                    int
 	closed                 bool
 	readDeadline           time.Time
@@ -728,6 +731,10 @@ func (c *boringSSLConn) HandshakeContext(ctx context.Context) (err error) {
 	if !ok {
 		return ErrNoSRTPProtectionProfile
 	}
+	// Snapshot the negotiated values before Close frees the SSL object.
+	c.dtlsVersion = C.GoString(C.SSL_get_version(c.ssl))
+	c.dtlsCipherSuite = C.GoString(C.SSL_CIPHER_standard_name(C.SSL_get_current_cipher(c.ssl)))
+	c.dtlsGroup = C.GoString(C.SSL_get_group_name(C.SSL_get_group_id(c.ssl)))
 	c.profile = profile
 	c.finishHandshake(nil)
 
@@ -985,6 +992,21 @@ func (c *boringSSLConn) SelectedSRTPProtectionProfile() (dtls.SRTPProtectionProf
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.profile, c.profile != 0
+}
+
+// NegotiatedDTLSParameters returns the version, IETF cipher suite and key
+// exchange group of a completed BoringSSL handshake. Unavailable values
+// are empty strings. The snapshot remains available after Close.
+// Do not call synchronously from DTLSTransport.OnStateChange: the transport is locked.
+func (pc *PeerConnection) NegotiatedDTLSParameters() (version, cipherSuite, group string) {
+	t := pc.dtlsTransport
+	t.lock.RLock()
+	defer t.lock.RUnlock()
+	// completeStart publishes conn only after the handshake succeeds.
+	if c, ok := t.conn.(*boringSSLConn); ok {
+		return c.dtlsVersion, c.dtlsCipherSuite, c.dtlsGroup
+	}
+	return "", "", ""
 }
 
 func (c *boringSSLConn) negotiatedVersion() int {
