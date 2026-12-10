@@ -87,6 +87,7 @@ func TestBoringSSLFactory_InteropDTLS13(t *testing.T) {
 			for _, conn := range []*boringSSLConn{client.(*boringSSLConn), server.(*boringSSLConn)} {
 				assert.Equal(t, 0xfefc, conn.negotiatedVersion())
 				assert.Equal(t, tc.wantGroup, conn.negotiatedGroup())
+				assert.Equal(t, tc.wantGroup.String(), conn.dtlsGroup)
 			}
 		})
 	}
@@ -545,4 +546,56 @@ func runInteropClient(t *testing.T, conn DTLSConn) string {
 	require.NoError(t, err)
 
 	return string(buf[:n])
+}
+
+func TestNegotiatedDTLSParameters(t *testing.T) {
+	for _, tc := range []struct {
+		version       string
+		cipherPattern string
+	}{
+		{"DTLSv1.2", "^TLS_ECDHE_ECDSA_WITH_"},
+		{"DTLSv1.3", "^TLS_(AES_|CHACHA20_)"},
+	} {
+		t.Run(tc.version, func(t *testing.T) {
+			newPeer := func(useBoringSSL bool) *PeerConnection {
+				var settings SettingEngine
+				settings.SetIncludeLoopbackCandidate(true)
+				settings.SetDTLSInsecureSkipHelloVerify(true)
+				if useBoringSSL {
+					settings.SetDTLSFactory(NewBoringSSLFactory())
+				}
+				pc, err := NewAPI(WithSettingEngine(settings)).NewPeerConnection(Configuration{})
+				require.NoError(t, err)
+				t.Cleanup(func() { assert.NoError(t, pc.Close()) })
+				return pc
+			}
+			snapshot := func(pc *PeerConnection) [3]string {
+				v, c, g := pc.NegotiatedDTLSParameters()
+				return [3]string{v, c, g}
+			}
+			offer := newPeer(true)
+			answer := newPeer(tc.version == "DTLSv1.3")
+			require.Equal(t, [3]string{}, snapshot(offer))
+			_, err := offer.AddTransceiverFromKind(RTPCodecTypeAudio)
+			require.NoError(t, err)
+			require.NoError(t, signalPairWithOptions(offer, answer, withDisableInitialDataChannel(true)))
+			require.Eventually(t, func() bool {
+				return offer.ConnectionState() == PeerConnectionStateConnected &&
+					answer.ConnectionState() == PeerConnectionStateConnected
+			}, 5*time.Second, 10*time.Millisecond)
+
+			got := snapshot(offer)
+			assert.Equal(t, tc.version, got[0])
+			assert.Regexp(t, tc.cipherPattern, got[1])
+			if tc.version == "DTLSv1.3" {
+				assert.Equal(t, "X25519MLKEM768", got[2])
+				assert.Equal(t, got, snapshot(answer))
+			} else {
+				assert.NotEmpty(t, got[2])
+				assert.Equal(t, [3]string{}, snapshot(answer))
+			}
+			require.NoError(t, offer.Close())
+			assert.Equal(t, got, snapshot(offer))
+		})
+	}
 }
