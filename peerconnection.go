@@ -976,6 +976,10 @@ func (pc *PeerConnection) CreateAnswer(options *AnswerOptions) (SessionDescripti
 	if pc.api.settingEngine.renomination.enabled {
 		descr.WithICERenomination()
 	}
+	// A matching option lets the offerer include its DTLS flight in the first ICE check.
+	if pc.api.settingEngine.enableSped && hasICEOption(remoteDesc.parsed, "sped") {
+		descr.WithICESped()
+	}
 
 	updateSDPOrigin(&pc.sdpOrigin, descr)
 	sdpBytes, err := descr.Marshal()
@@ -1208,7 +1212,7 @@ func (pc *PeerConnection) SetRemoteDescription(desc SessionDescription) error {
 		return err
 	}
 
-	canTrickle := hasICETrickleOption(desc.parsed)
+	canTrickle := hasICEOption(desc.parsed, "trickle")
 	pc.mu.Lock()
 	switch desc.Type {
 	case SDPTypeOffer, SDPTypeAnswer, SDPTypePranswer:

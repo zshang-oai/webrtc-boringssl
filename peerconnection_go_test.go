@@ -2859,3 +2859,60 @@ func TestSctpSnap_RenegotiationAddsSctpInit(t *testing.T) {
 
 	closePairNow(t, offerPC, answerPC)
 }
+
+func TestCreateAnswerSpedICEOption(t *testing.T) {
+	offerer, err := NewPeerConnection(Configuration{})
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, offerer.Close()) }()
+
+	_, err = offerer.CreateDataChannel("events", nil)
+	require.NoError(t, err)
+	offer, err := offerer.CreateOffer(nil)
+	require.NoError(t, err)
+	require.NotContains(t, offer.SDP, "a=ice-options:")
+
+	for _, tc := range []struct {
+		name           string
+		enabled        bool
+		session, media string
+		otherOptions   bool
+		want           string
+	}{
+		{"session", true, "sped", "", false, "sped"},
+		{"media", true, "", "trickle renomination sped googspedv1", false, "sped"},
+		{"preserve local options", true, "sped", "sped", true, "trickle renomination sped"},
+		{"disabled", false, "sped", "", true, "trickle renomination"},
+		{"not offered", true, "", "", false, ""},
+		{"exact token only", true, "", "googspedv1 x-sped", false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var se SettingEngine
+			se.EnableSped(tc.enabled)
+			var opts *AnswerOptions
+			if tc.otherOptions {
+				require.NoError(t, se.SetICERenomination())
+				opts = &AnswerOptions{OfferAnswerOptions: OfferAnswerOptions{ICETricklingSupported: true}}
+			}
+			pc, err := NewAPI(WithSettingEngine(se)).NewPeerConnection(Configuration{})
+			require.NoError(t, err)
+			defer func() { assert.NoError(t, pc.Close()) }()
+
+			remote := offer
+			if tc.session != "" {
+				remote.SDP = strings.Replace(remote.SDP, "m=application", "a=ice-options:"+tc.session+"\r\nm=application", 1)
+			}
+			if tc.media != "" {
+				remote.SDP += "a=ice-options:" + tc.media + "\r\n"
+			}
+			require.NoError(t, pc.SetRemoteDescription(remote))
+			answer, err := pc.CreateAnswer(opts)
+			require.NoError(t, err)
+			if tc.want == "" {
+				require.NotContains(t, answer.SDP, "a=ice-options:")
+			} else {
+				require.Equal(t, 1, strings.Count(answer.SDP, "a=ice-options:"))
+				require.Contains(t, answer.SDP, "a=ice-options:"+tc.want+"\r\n")
+			}
+		})
+	}
+}
