@@ -56,20 +56,16 @@ func (sd *SessionDescription) Unmarshal() (*sdp.SessionDescription, error) {
 	return sd.parsed, nil
 }
 
-func hasICETrickleOption(desc *sdp.SessionDescription) bool {
-	if value, ok := desc.Attribute(sdp.AttrKeyICEOptions); ok && hasTrickleOptionValue(value) {
+func hasICEOption(desc *sdp.SessionDescription, option string) bool {
+	if value, ok := desc.Attribute(sdp.AttrKeyICEOptions); ok && slices.Contains(strings.Fields(value), option) {
 		return true
 	}
 
 	for _, media := range desc.MediaDescriptions {
-		if value, ok := media.Attribute(sdp.AttrKeyICEOptions); ok && hasTrickleOptionValue(value) {
+		if value, ok := media.Attribute(sdp.AttrKeyICEOptions); ok && slices.Contains(strings.Fields(value), option) {
 			return true
 		}
 	}
 
 	return false
-}
-
-func hasTrickleOptionValue(value string) bool {
-	return slices.Contains(strings.Fields(value), "trickle")
 }
